@@ -16,21 +16,30 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v4
       - name: Install project SDK and NDK
         run: |
           set -euo pipefail
           sdk="$(sed -n 's/^android-sdk-compile = "\(.*\)"$/\1/p' gradle/mihon.versions.toml)"
           ndk="$(sed -n 's/^android-ndk = "\(.*\)"$/\1/p' gradle/mihon.versions.toml)"
-          sdkmanager --install "platforms;android-$sdk" "ndk;$ndk"
+          # Hosted Ubuntu runners already ship the Android SDK and command-line tools.
+          : "${ANDROID_HOME:?Android SDK missing from runner}"
+          sdkmanager="$(command -v sdkmanager || true)"
+          if [[ -z "$sdkmanager" ]]; then
+            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          fi
+          test -x "$sdkmanager"
+          # Avoid treating the normal SIGPIPE from yes as a license failure.
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses > /dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" --install "platforms;android-$sdk" "ndk;$ndk"
       - name: Build signed test APKs (Android 8+)
         run: |
           chmod +x gradlew
