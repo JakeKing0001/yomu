@@ -32,4 +32,17 @@ class YomuUpdaterTest {
 
         assertNull(YomuUpdater.newestRelease(text, listOf("arm64-v8a")))
     }
+
+    @Test
+    fun `selects the 32 bit ARM asset or universal fallback`() {
+        val text = "[" + listOf(
+            release("android-v700", "yomu-arm64-v8a.apk", "yomu-armeabi-v7a.apk", "yomu-universal.apk"),
+            release("android-v701", "yomu-arm64-v8a.apk", "yomu-universal.apk"),
+        ).joinToString(",") + "]"
+        assertEquals("https://dl/yomu-universal.apk", YomuUpdater.newestRelease(text, listOf("armeabi-v7a"))?.apkUrl)
+        assertEquals(
+            "https://dl/yomu-armeabi-v7a.apk",
+            YomuUpdater.newestRelease("[" + release("android-v700", "yomu-arm64-v8a.apk", "yomu-armeabi-v7a.apk") + "]", listOf("armeabi-v7a"))?.apkUrl,
+        )
+    }
 }

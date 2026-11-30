@@ -64,6 +64,12 @@ class YomuUpdater(private val context: Context, private val network: NetworkHelp
 
     /** The newest published build, or null when there's none newer than this one. */
     suspend fun newer(): AppRelease? = withContext(Dispatchers.IO) {
+        // The normal release channel requires Android 8 (API 26).
+        // Do not offer an incompatible update to experimental Android 7 builds.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            _status.value = UpdateStatus.UpToDate
+            return@withContext null
+        }
         _status.value = UpdateStatus.Checking
         val text = network.client.newCall(GET(RELEASES, HEADERS)).await().use { response ->
             check(response.isSuccessful) { "Release list failed with ${response.code}" }
@@ -177,8 +183,8 @@ class YomuUpdater(private val context: Context, private val network: NetworkHelp
                     ?: return@mapNotNull null
                 val assets = (release["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
                 val asset = abis.firstNotNullOfOrNull { abi ->
-                    assets.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull?.endsWith("$abi.apk") == true }
-                } ?: assets.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull?.endsWith("universal.apk") == true }
+                    assets.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == "yomu-$abi.apk" }
+                } ?: assets.firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull == "yomu-universal.apk" }
                     ?: return@mapNotNull null
                 val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 AppRelease(code, url, asset["size"]?.jsonPrimitive?.longOrNull ?: 0)

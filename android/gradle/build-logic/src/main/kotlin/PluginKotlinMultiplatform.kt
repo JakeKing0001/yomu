@@ -31,7 +31,9 @@ class PluginKotlinMultiplatform : Plugin<Project> {
             applyDefaultHierarchyTemplate()
 
             android {
-                minSdk = mihonx.versions.android.sdk.min.get().toInt()
+                minSdk = target.providers.gradleProperty("yomuMinSdk").orNull?.let { requested ->
+                    requested.toInt().also { require(it in 24..26) { "yomuMinSdk must be 24, 25 or 26" } }
+                } ?: mihonx.versions.android.sdk.min.get().toInt()
                 compileSdk {
                     version = release(mihonx.versions.android.sdk.compile)
                 }
