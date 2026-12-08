@@ -82,6 +82,11 @@ class YomuPreferences(preferenceStore: PreferenceStore) {
 
     val autoUpdate: Preference<Boolean> = preferenceStore.getBoolean("yomu_auto_update", true)
 
+    /** Off keeps hentai and adult-only sources out of searches and listings. */
+    val showAdult: Preference<Boolean> = preferenceStore.getBoolean("yomu_show_adult", false)
+
+    val searchItalianOnly: Preference<Boolean> = preferenceStore.getBoolean("yomu_search_italian_only", false)
+
     /** The reader's own Google AI Studio key, kept out of backups. Empty uses the free model. */
     val geminiKey: Preference<String> = preferenceStore.getString(Preference.privateKey("yomu_gemini_key"), "")
 

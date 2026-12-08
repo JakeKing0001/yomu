@@ -10,6 +10,8 @@ import tachiyomi.domain.source.model.Pins
 import tachiyomi.domain.source.model.Source
 import tachiyomi.domain.source.repository.SourceRepository
 import tachiyomi.source.local.isLocal
+import yomu.reader.YomuPreferences
+import yomu.search.AdultFilter
 import yomu.search.SearchPack
 
 @Inject
@@ -17,9 +19,19 @@ class GetEnabledSources(
     private val repository: SourceRepository,
     private val preferences: SourcePreferences,
     private val searchPack: SearchPack,
+    private val adultFilter: AdultFilter,
+    private val yomuPreferences: YomuPreferences,
 ) {
 
     fun subscribe(): Flow<List<Source>> {
+        return combine(sources(), yomuPreferences.showAdult.changes()) { sources, _ ->
+            val adult = adultFilter.adultSources()
+            sources.filterNot { it.id in adult }
+        }
+            .distinctUntilChanged()
+    }
+
+    private fun sources(): Flow<List<Source>> {
         return combine(
             preferences.pinnedSources.changes(),
             preferences.enabledLanguages.changes(),

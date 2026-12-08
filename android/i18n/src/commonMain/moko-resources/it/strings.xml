@@ -1060,7 +1060,7 @@
     <string name="yomu_smart_titles">Cerco gli altri titoli…</string>
     <string name="yomu_smart_alternatives">Cerco anche come %1$s</string>
     <string name="yomu_smart_italian">Fonti italiane: %1$d di %2$d</string>
-    <string name="yomu_smart_preparing">Non c\'è in italiano: preparo le altre lingue…</string>
+    <string name="yomu_smart_preparing">Preparo le altre lingue…</string>
     <string name="yomu_smart_others">Altre lingue: %1$d di %2$d fonti</string>
     <string name="yomu_smart_opening">Preparo la fonte…</string>
     <string name="yomu_smart_pack_missing">Le fonti di ricerca si stanno ancora scaricando col Wi-Fi: per ora cerco solo in quelle installate.</string>
@@ -1110,4 +1110,18 @@
     <string name="yomu_gemini_unchecked">Chiave salvata, ma non sono riuscito a raggiungere Google per controllarla</string>
     <string name="yomu_gemini_removed">Chiave tolta: si torna al modello gratuito</string>
     <string name="yomu_ai_key_refused">Gemini ha rifiutato la richiesta: controlla la chiave in Funzioni Yomu</string>
+    <string name="yomu_smart_italian_only">Solo italiano</string>
+    <string name="yomu_smart_all_languages">Tutte le lingue</string>
+    <string name="yomu_smart_hit_chapters">%1$s · %2$d capitoli</string>
+    <string name="yomu_smart_hit_complete">%1$s · %2$d capitoli · completo</string>
+    <string name="yomu_smart_hit_partial">%1$s · %2$d capitoli su %3$d</string>
+    <string name="yomu_smart_facts_chapters">%1$d capitoli</string>
+    <string name="yomu_smart_facts_volumes">%1$d volumi</string>
+    <string name="yomu_smart_facts_finished">concluso</string>
+    <string name="yomu_smart_facts_ongoing">in corso</string>
+    <string name="yomu_memory_search_everywhere">Cerca «%1$s» in tutte le fonti</string>
+    <string name="yomu_memory_search_everywhere_summary">Per titolo o descrizione, anche sul web e su Telegram</string>
+    <string name="yomu_adult_title">Contenuti per adulti</string>
+    <string name="yomu_adult_off">Spento: hentai e fonti per adulti (NSFW) non compaiono nelle ricerche e negli elenchi</string>
+    <string name="yomu_adult_on">Acceso: compaiono anche serie e fonti per adulti (NSFW)</string>
 </resources>

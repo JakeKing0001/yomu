@@ -21,6 +21,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -36,6 +37,19 @@ import yomu.web.WebScraper
 import java.text.Normalizer
 import kotlin.time.Duration.Companion.seconds
 
+/** What a reference catalogue says about a series, to tell a complete copy from a partial one. */
+data class SeriesFacts(
+    val title: String,
+    val chapters: Int?,
+    val volumes: Int?,
+    val finished: Boolean,
+    val cover: String?,
+)
+
+data class Expansion(val titles: List<String>, val facts: SeriesFacts?)
+
+data class AniListFound(val titles: List<String>, val facts: SeriesFacts)
+
 object TitleMatch {
 
     private val MARKS = Regex("""\p{M}+""")
@@ -49,7 +63,11 @@ object TitleMatch {
             .trim()
     }
 
-    /** 1 for the same title, lower the further apart; a full title inside a longer one counts as close. */
+    /**
+     * 1 for the same title, lower the further apart. A searched name found whole inside a longer title counts as
+     * close ("jojo" in "JoJo no Kimyou na Bouken"), and so does a title of several words found whole inside a
+     * known full title ("Steel Ball Run").
+     */
     fun score(candidate: String, titles: List<String>): Double {
         val mine = normalize(candidate)
         if (mine.isEmpty()) return 0.0
@@ -58,15 +76,40 @@ object TitleMatch {
             when {
                 other.isEmpty() -> 0.0
                 mine == other -> 1.0
-                other.length >= MIN_CONTAINED && (mine.startsWith("$other ") || mine.endsWith(" $other")) -> CONTAINED
+                other.length >= MIN_CONTAINED && contains(mine, other) -> CONTAINED
+                mine.length >= MIN_INSIDE && ' ' in mine && contains(other, mine) -> CONTAINED
+                subtitle(title)?.let { contains(mine, it) } == true -> CONTAINED
                 else -> levenshtein.similarity(mine, other)
             }
         } ?: 0.0
     }
 
+    /** What follows the series name in "Series: Subtitle", when it's distinctive enough to stand alone. */
+    private fun subtitle(title: String): String? {
+        val after = SUBTITLE_SPLIT.split(title, 2).getOrNull(1) ?: return null
+        return normalize(after).replace(PART_PREFIX, "").takeIf { it.length >= MIN_INSIDE && ' ' in it }
+    }
+
+    private val SUBTITLE_SPLIT = Regex("""\s*[:–—]\s*|\s+-\s+""")
+    private val PART_PREFIX = Regex("""^(?:part[e]?|season|stagione) \d+ """)
+
+    /** Whether [part] appears in [whole] as whole words. Both are normalized. */
+    fun contains(whole: String, part: String) = " $whole ".contains(" $part ")
+
     fun isStrong(score: Double) = score >= STRONG
 
-    private const val MIN_CONTAINED = 6
+    /** A coloured edition rather than the original black and white one. */
+    fun isColored(title: String) = COLORED.containsMatchIn(normalize(title))
+
+    /** A doujinshi or other fan work rather than the series itself. */
+    fun isFanWork(title: String) = FAN_WORK.containsMatchIn(normalize(title))
+
+    private val FAN_WORK = Regex("""\b(?:douj\w*|dj|fan ?comic|parody|parodia)\b""")
+
+    private val COLORED = Regex("""\b(?:colou?red|colorat[oaie]|a colori|full ?colou?r)\b""")
+
+    private const val MIN_CONTAINED = 4
+    private const val MIN_INSIDE = 8
     private const val CONTAINED = 0.85
     private const val STRONG = 0.8
 }
@@ -82,21 +125,26 @@ class TitleExpander(
     private val recapClient: RecapClient,
 ) {
 
-    suspend fun expand(query: String): List<String> = withContext(Dispatchers.IO) {
-        val found = coroutineScope {
-            val anilist = async { attempt { fromAniList(query) } }
+    /** The names to search for, and what AniList knows about the series when it's sure which one it is. */
+    suspend fun expand(query: String): Expansion = withContext(Dispatchers.IO) {
+        val (anilist, mangadex) = coroutineScope {
+            val anilist = async { lookUp(query) }
             val mangadex = async { attempt { fromMangaDex(query) } }
-            anilist.await() + mangadex.await()
+            anilist.await() to mangadex.await()
         }
+        // Other names of a fan work would bring fan works along.
+        val found = (anilist?.titles.orEmpty() + mangadex)
+            .filter { TitleMatch.isFanWork(query) || !TitleMatch.isFanWork(it) }
         // Nothing is called like that, and it reads like a plot: the model names what it describes.
         if (found.isEmpty() && isDescription(query)) {
-            val guessed = guessFromDescription(query)
-            if (guessed.isNotEmpty()) return@withContext guessed.distinctBy(TitleMatch::normalize).take(MAX_TITLES)
+            val guessed = guessFromDescription(query).distinctBy(TitleMatch::normalize).take(MAX_TITLES)
+            if (guessed.isNotEmpty()) return@withContext Expansion(guessed, lookUp(guessed.first())?.facts)
         }
-        (listOf(query) + found)
+        val titles = (listOf(query) + found)
             .distinctBy(TitleMatch::normalize)
             .filter { TitleMatch.normalize(it).isNotEmpty() }
             .take(MAX_TITLES)
+        Expansion(titles, anilist?.facts)
     }
 
     /**
@@ -178,19 +226,32 @@ class TitleExpander(
         }
     }
 
-    private suspend fun fromAniList(query: String): List<String> {
-        val body = buildJsonObject {
-            put("query", ANILIST_QUERY)
-            putJsonObject("variables") { put("q", query) }
-        }.toString().toRequestBody("application/json".toMediaType())
-        val text = network.client.newCall(POST(ANILIST, API_HEADERS, body)).await().use { response ->
-            if (!response.isSuccessful) {
-                logcat(LogPriority.WARN) { "AniList answered ${response.code}" }
-                return emptyList()
+    private suspend fun fromAniList(query: String): List<String> = lookUp(query)?.titles.orEmpty()
+
+    private suspend fun lookUp(query: String): AniListFound? {
+        return try {
+            withTimeoutOrNull(TIMEOUT) {
+                // A part number narrows down the series, but AniList only finds it by name.
+                val name = PART.replace(query, " ").trim().ifEmpty { query }
+                val body = buildJsonObject {
+                    put("query", ANILIST_QUERY)
+                    putJsonObject("variables") { put("q", name) }
+                }.toString().toRequestBody("application/json".toMediaType())
+                val text = network.client.newCall(POST(ANILIST, API_HEADERS, body)).await().use { response ->
+                    if (!response.isSuccessful) {
+                        logcat(LogPriority.WARN) { "AniList answered ${response.code}" }
+                        return@withTimeoutOrNull null
+                    }
+                    response.body.string()
+                }
+                findAniList(text, query)
             }
-            response.body.string()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "Couldn't look up other titles" }
+            null
         }
-        return parseAniList(text, query)
     }
 
     private suspend fun fromMangaDex(query: String): List<String> {
@@ -273,23 +334,35 @@ class TitleExpander(
         private const val MATCH = 0.8
         private val TIMEOUT = 8.seconds
 
+        // The best matches find a series by any of its names; the most popular ones find a part of a long series.
         private val ANILIST_QUERY = """
             query (${'$'}q: String) {
-              Page(perPage: 6) {
-                media(search: ${'$'}q) {
-                  type
-                  title { romaji english native }
-                  synonyms
-                  relations { edges { relationType node { type title { romaji english native } synonyms } } }
-                }
-              }
+              match: Page(perPage: 6) { media(search: ${'$'}q) { ...series } }
+              popular: Page(perPage: 12) { media(search: ${'$'}q, type: MANGA, sort: [POPULARITY_DESC]) { ...series } }
+            }
+            fragment facts on Media {
+              type popularity chapters volumes status
+              title { romaji english native }
+              synonyms
+              coverImage { large }
+            }
+            fragment series on Media {
+              ...facts
+              relations { edges { relationType node { ...facts } } }
             }
         """.trimIndent()
+
+        /** "Parte 7", "part 7", "stagione 2": which of a series' parts is meant. */
+        private val PART = Regex("""\b(?:part[e]?|season|stagione)\s*(\d+)\b""", RegexOption.IGNORE_CASE)
 
         private val COVER_QUERY = """
             query (${'$'}q: String) {
               Page(perPage: 5) {
-                media(search: ${'$'}q, type: MANGA) { title { romaji english native } synonyms coverImage { extraLarge large } }
+                media(search: ${'$'}q, type: MANGA) {
+                  title { romaji english native }
+                  synonyms
+                  coverImage { extraLarge large }
+                }
               }
             }
         """.trimIndent()
@@ -310,28 +383,45 @@ class TitleExpander(
         }
 
         /** The manga's own titles, or for an anime the titles of the manga it comes from. */
-        fun parseAniList(text: String, query: String): List<String> {
-            val media = (
-                (
-                    Json.parseToJsonElement(
-                        text,
-                    ) as? JsonObject
-                    )?.obj("data")?.obj("Page")?.get("media") as? JsonArray
-                )
-                ?.mapNotNull { it as? JsonObject }
-                .orEmpty()
-            val match = media.firstOrNull { TitleMatch.score(query, allTitles(it)) >= MATCH } ?: return emptyList()
-            val manga = if (match.text("type") == "MANGA") {
-                match
+        fun parseAniList(text: String, query: String): List<String> = findAniList(text, query)?.titles.orEmpty()
+
+        /**
+         * The series searched for: with a part number, the most popular manga named as that part; otherwise the
+         * first result one of whose names is the search.
+         */
+        fun findAniList(text: String, query: String): AniListFound? {
+            val data = (Json.parseToJsonElement(text) as? JsonObject)?.obj("data") ?: return null
+            val media = data.values
+                .flatMap { page -> ((page as? JsonObject)?.get("media") as? JsonArray).orEmpty() }
+                .mapNotNull { it as? JsonObject }
+            val part = PART.find(query)?.groupValues?.get(1)
+            val manga = if (part != null) {
+                val named = Regex("""\b(?:part[e]?|season|stagione) $part\b""")
+                media.filter { it.text("type") == "MANGA" }
+                    .filter { series -> allTitles(series).any { named.containsMatchIn(TitleMatch.normalize(it)) } }
+                    .maxByOrNull { (it["popularity"] as? JsonPrimitive)?.intOrNull ?: 0 }
             } else {
-                (match.obj("relations")?.get("edges") as? JsonArray)
-                    ?.mapNotNull { it as? JsonObject }
-                    ?.firstOrNull { it.text("relationType") == "SOURCE" && it.obj("node")?.text("type") == "MANGA" }
-                    ?.obj("node")
-                    ?: return emptyList()
-            }
+                media.firstOrNull { TitleMatch.score(query, allTitles(it)) >= MATCH }?.let(::mangaOf)
+            } ?: return null
             val title = manga.obj("title")
-            return listOfNotNull(title?.text("romaji"), title?.text("english"))
+            val titles = listOfNotNull(title?.text("romaji"), title?.text("english"))
+            if (titles.isEmpty()) return null
+            val facts = SeriesFacts(
+                title = titles.first(),
+                chapters = (manga["chapters"] as? JsonPrimitive)?.intOrNull,
+                volumes = (manga["volumes"] as? JsonPrimitive)?.intOrNull,
+                finished = manga.text("status") == "FINISHED",
+                cover = manga.obj("coverImage")?.text("large"),
+            )
+            return AniListFound(titles, facts)
+        }
+
+        private fun mangaOf(media: JsonObject): JsonObject? {
+            if (media.text("type") == "MANGA") return media
+            return (media.obj("relations")?.get("edges") as? JsonArray)
+                ?.mapNotNull { it as? JsonObject }
+                ?.firstOrNull { it.text("relationType") == "SOURCE" && it.obj("node")?.text("type") == "MANGA" }
+                ?.obj("node")
         }
 
         fun parseMangaDex(text: String, query: String): List<String> {

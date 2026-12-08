@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -67,6 +68,7 @@ import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
 import tachiyomi.presentation.core.i18n.stringResource
+import yomu.reader.YomuPreferences
 import yomu.web.WebSource
 
 @AssistedInject
@@ -75,6 +77,7 @@ class SmartSearchViewModel(
     private val smartSearch: SmartSearch,
     private val searchPack: SearchPack,
     private val getManga: GetManga,
+    private val preferences: YomuPreferences,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -84,7 +87,8 @@ class SmartSearchViewModel(
         fun create(initialQuery: String): SmartSearchViewModel
     }
 
-    private val _state = MutableStateFlow(SmartSearchState(query = initialQuery))
+    private val _state =
+        MutableStateFlow(SmartSearchState(query = initialQuery, italianOnly = preferences.searchItalianOnly.get()))
     val state: StateFlow<SmartSearchState> = _state.asStateFlow()
 
     private val _opening = MutableStateFlow(false)
@@ -107,8 +111,17 @@ class SmartSearchViewModel(
         // Off the main thread: cancelling a source's request closes its connection, which Android
         // doesn't allow there.
         job = viewModelScope.launch(Dispatchers.IO) {
-            smartSearch.run(query) { change -> _state.update(change) }
+            smartSearch.run(query, italianOnly = preferences.searchItalianOnly.get(), alwaysWeb = true) { change ->
+                _state.update(change)
+            }
         }
+    }
+
+    fun setItalianOnly(italianOnly: Boolean) {
+        if (italianOnly == preferences.searchItalianOnly.get()) return
+        preferences.searchItalianOnly.set(italianOnly)
+        _state.update { it.copy(italianOnly = italianOnly) }
+        search()
     }
 
     /** A result from a search-only source installs it first, so the series opens like any other. */
@@ -186,11 +199,11 @@ fun SmartSearchScreen(searchQuery: String) {
         },
     ) { padding ->
         LazyColumn(contentPadding = padding) {
-            item(key = "status") { SearchStatus(state, opening) }
+            item(key = "status") { SearchStatus(state, opening, viewModel::setItalianOnly) }
             items(state.hits, key = { "hit-${it.source.id}" }) { hit ->
                 GlobalSearchResultItem(
                     title = hit.source.name,
-                    subtitle = LocaleHelper.getLocalizedDisplayName(hit.source.lang),
+                    subtitle = hitSubtitle(hit, state.facts),
                     onClick = { open(hit.source) { navigator.push(BrowseSourceRoute(hit.source.id, state.query)) } },
                     modifier = Modifier.animateItem(),
                 ) {
@@ -211,14 +224,40 @@ fun SmartSearchScreen(searchQuery: String) {
     }
 }
 
+/** The language, and how many chapters the series has there against how many it has in all. */
 @Composable
-private fun SearchStatus(state: SmartSearchState, opening: Boolean) {
+private fun hitSubtitle(hit: SearchHit, facts: SeriesFacts?): String {
+    val language = LocaleHelper.getLocalizedDisplayName(hit.source.lang)
+    val chapters = hit.chapters ?: return language
+    val total = facts?.chapters
+    return when {
+        total == null -> stringResource(MR.strings.yomu_smart_hit_chapters, language, chapters)
+        chapters >= total -> stringResource(MR.strings.yomu_smart_hit_complete, language, chapters)
+        else -> stringResource(MR.strings.yomu_smart_hit_partial, language, chapters, total)
+    }
+}
+
+@Composable
+private fun SearchStatus(state: SmartSearchState, opening: Boolean, onItalianOnly: (Boolean) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = state.italianOnly,
+                onClick = { onItalianOnly(true) },
+                label = { Text(stringResource(MR.strings.yomu_smart_italian_only)) },
+            )
+            FilterChip(
+                selected = !state.italianOnly,
+                onClick = { onItalianOnly(false) },
+                label = { Text(stringResource(MR.strings.yomu_smart_all_languages)) },
+            )
+        }
+        state.facts?.let { SeriesFactsCard(it) }
         if (state.alternatives.isNotEmpty()) {
             Text(
                 text = stringResource(
@@ -253,6 +292,36 @@ private fun SearchStatus(state: SmartSearchState, opening: Boolean) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/** What the series has in all, so each source can be told complete or not. */
+@Composable
+private fun SeriesFactsCard(facts: SeriesFacts) {
+    val details = listOfNotNull(
+        facts.chapters?.let { stringResource(MR.strings.yomu_smart_facts_chapters, it) },
+        facts.volumes?.let { stringResource(MR.strings.yomu_smart_facts_volumes, it) },
+        stringResource(
+            if (facts.finished) MR.strings.yomu_smart_facts_finished else MR.strings.yomu_smart_facts_ongoing,
+        ),
+    )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = facts.title,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+        )
+        Text(
+            text = details.joinToString(" · "),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

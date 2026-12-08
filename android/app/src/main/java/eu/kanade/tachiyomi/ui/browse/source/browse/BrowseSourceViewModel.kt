@@ -58,6 +58,7 @@ import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.MangaWithChapterCount
 import tachiyomi.domain.source.interactor.GetRemoteManga
 import tachiyomi.domain.source.service.SourceManager
+import yomu.search.AdultFilter
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import eu.kanade.tachiyomi.source.model.Filter as SourceModelFilter
@@ -79,6 +80,7 @@ class BrowseSourceViewModel(
     private val getManga: GetManga,
     private val updateManga: UpdateManga,
     private val addTracks: AddTracks,
+    private val adultFilter: AdultFilter,
     getIncognitoState: GetIncognitoState,
 ) : ViewModel() {
 
@@ -141,6 +143,7 @@ class BrowseSourceViewModel(
                         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5.seconds), manga)
                 }
                     .filter { !hideInLibraryItems || !it.value.favorite }
+                    .filter { !adultFilter.hides(it.value.title, it.value.genre) }
             }
                 .cachedIn(viewModelScope)
         }

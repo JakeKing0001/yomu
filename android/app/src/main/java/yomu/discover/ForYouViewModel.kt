@@ -25,6 +25,7 @@ import tachiyomi.core.common.preference.getAndSet
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.repository.MangaRepository
 import yomu.reader.YomuPreferences
+import yomu.search.AdultFilter
 
 @Immutable
 data class ForYouEntry(val manga: Manga, val because: String?)
@@ -46,6 +47,7 @@ class ForYouViewModel(
     private val catalog: DiscoverCatalog,
     private val preferences: YomuPreferences,
     private val updateManga: UpdateManga,
+    private val adultFilter: AdultFilter,
     mangaRepository: MangaRepository,
 ) : ViewModel() {
 
@@ -63,11 +65,12 @@ class ForYouViewModel(
         handled,
         _query.debounce(SEARCH_DEBOUNCE_MS),
     ) { catalogState, library, dismissed, handledIds, query ->
+        val items = catalogState.items.filterNot { adultFilter.hides(it.title, it.genre) }
         val dismissedIds = dismissed.mapNotNullTo(HashSet(), String::toLongOrNull)
-        val rejected = catalogState.items.filter { it.id in dismissedIds }.map(Manga::toTaste)
-        val byId = catalogState.items.associateBy(Manga::id)
+        val rejected = items.filter { it.id in dismissedIds }.map(Manga::toTaste)
+        val byId = items.associateBy(Manga::id)
         val ranked = TasteEngine.rank(
-            candidates = catalogState.items.filter { it.id !in handledIds }.map(Manga::toTaste),
+            candidates = items.filter { it.id !in handledIds }.map(Manga::toTaste),
             liked = library.map(Manga::toTaste),
             disliked = rejected,
         )
@@ -78,7 +81,7 @@ class ForYouViewModel(
             results = if (query.isBlank()) {
                 emptyList()
             } else {
-                MemorySearch.search(query, catalogState.items + library.filter { it.id !in byId }) {
+                MemorySearch.search(query, items + library.filter { it.id !in byId }) {
                     SearchFields(it.title, it.genre.orEmpty(), it.description)
                 }
             },

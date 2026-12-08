@@ -1252,7 +1252,7 @@
     <string name="yomu_smart_titles">Looking up other titles…</string>
     <string name="yomu_smart_alternatives">Also searching as %1$s</string>
     <string name="yomu_smart_italian">Italian sources: %1$d of %2$d</string>
-    <string name="yomu_smart_preparing">Not in Italian: getting the other languages ready…</string>
+    <string name="yomu_smart_preparing">Getting the other languages ready…</string>
     <string name="yomu_smart_others">Other languages: %1$d of %2$d sources</string>
     <string name="yomu_smart_opening">Getting the source ready…</string>
     <string name="yomu_smart_pack_missing">Search sources are still downloading on Wi-Fi: for now only the installed ones are searched.</string>
@@ -1302,4 +1302,18 @@
     <string name="yomu_gemini_unchecked">Key saved, but Google couldn\'t be reached to check it</string>
     <string name="yomu_gemini_removed">Key removed: the free model is used again</string>
     <string name="yomu_ai_key_refused">Gemini refused the request: check the key in Yomu features</string>
+    <string name="yomu_smart_italian_only">Italian only</string>
+    <string name="yomu_smart_all_languages">All languages</string>
+    <string name="yomu_smart_hit_chapters">%1$s · %2$d chapters</string>
+    <string name="yomu_smart_hit_complete">%1$s · %2$d chapters · complete</string>
+    <string name="yomu_smart_hit_partial">%1$s · %2$d of %3$d chapters</string>
+    <string name="yomu_smart_facts_chapters">%1$d chapters</string>
+    <string name="yomu_smart_facts_volumes">%1$d volumes</string>
+    <string name="yomu_smart_facts_finished">finished</string>
+    <string name="yomu_smart_facts_ongoing">ongoing</string>
+    <string name="yomu_memory_search_everywhere">Search «%1$s» in every source</string>
+    <string name="yomu_memory_search_everywhere_summary">By title or description, also on the web and Telegram</string>
+    <string name="yomu_adult_title">Adult content</string>
+    <string name="yomu_adult_off">Off: hentai and adult-only (NSFW) sources stay out of searches and listings</string>
+    <string name="yomu_adult_on">On: adult series and NSFW sources show too</string>
 </resources>
