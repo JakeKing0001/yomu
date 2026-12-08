@@ -42,7 +42,10 @@ class YomuUpdaterTest {
         assertEquals("https://dl/yomu-universal.apk", YomuUpdater.newestRelease(text, listOf("armeabi-v7a"))?.apkUrl)
         assertEquals(
             "https://dl/yomu-armeabi-v7a.apk",
-            YomuUpdater.newestRelease("[" + release("android-v700", "yomu-arm64-v8a.apk", "yomu-armeabi-v7a.apk") + "]", listOf("armeabi-v7a"))?.apkUrl,
+            YomuUpdater.newestRelease(
+                "[" + release("android-v700", "yomu-arm64-v8a.apk", "yomu-armeabi-v7a.apk") + "]",
+                listOf("armeabi-v7a"),
+            )?.apkUrl,
         )
     }
 }
