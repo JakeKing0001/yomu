@@ -154,6 +154,7 @@ fun YomuHubScreen() {
     val replaced by preferences.repairReplaced.changes().collectAsState(preferences.repairReplaced.get())
     val covers by preferences.repairCovers.changes().collectAsState(preferences.repairCovers.get())
     val geminiKey by preferences.geminiKey.changes().collectAsState(preferences.geminiKey.get())
+    val showAdult by preferences.showAdult.changes().collectAsState(preferences.showAdult.get())
     var editingKey by remember { mutableStateOf(false) }
 
     val useSyncFile: (Uri?) -> Unit = useSyncFile@{ uri ->
@@ -296,6 +297,12 @@ fun YomuHubScreen() {
                 }
             }
 
+            HubSwitch(
+                YomuIcons.Stop,
+                stringResource(MR.strings.yomu_adult_title),
+                stringResource(if (showAdult) MR.strings.yomu_adult_on else MR.strings.yomu_adult_off),
+                showAdult,
+            ) { preferences.showAdult.set(it) }
             HubLink(
                 YomuIcons.Memory,
                 stringResource(MR.strings.yomu_gemini_title),

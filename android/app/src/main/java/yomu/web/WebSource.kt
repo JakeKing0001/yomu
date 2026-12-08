@@ -27,6 +27,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import tachiyomi.core.common.util.system.logcat
+import yomu.search.GeminiSearch
 import yomu.search.TitleMatch
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -41,7 +42,7 @@ import kotlin.time.Duration.Companion.seconds
  */
 @Inject
 @SingleIn(AppScope::class)
-class WebSource : HttpSource() {
+class WebSource(private val gemini: GeminiSearch) : HttpSource() {
 
     override val name = "Web e Telegram"
     override val lang = "all"
@@ -59,24 +60,26 @@ class WebSource : HttpSource() {
 
     override suspend fun getSearchManga(page: Int, query: String, filters: FilterList): MangasPage {
         if (page > 1 || query.isBlank()) return MangasPage(emptyList(), false)
-        val titles = listOf(query)
-        val urls = SEARCHES.flatMap { template -> webResults(template.replace("%s", query)) }
+        // The search may name the series in several ways: the first is searched for, any of them is recognized.
+        val titles = query.split(ALTERNATIVES).map(String::trim).filter(String::isNotEmpty)
+        val name = titles.first()
+        val urls = SEARCHES.flatMap { template -> webResults(template.replace("%s", name)) }
             .filter(::isReadingSite)
             .distinctBy { it.toHttpUrlOrNull()?.host }
             .take(MAX_SITES)
-        val channels = webResults("site:t.me $query").mapNotNull(WebScraper::telegramChannel).distinct()
+        val channels = webResults("site:t.me $name").mapNotNull(WebScraper::telegramChannel).distinct()
             .take(MAX_CHANNELS)
 
         val gate = Semaphore(PARALLEL)
         val (sites, posts) = coroutineScope {
             val sites = urls.map { url -> async { gate.withPermit { finding(url, titles) } } }
-            val posts = channels.map { channel -> async { gate.withPermit { channelSeries(channel, query) } } }
+            val posts = channels.map { channel -> async { gate.withPermit { channelSeries(channel, name) } } }
             sites.awaitAll().filterNotNull() to posts.awaitAll().filterNotNull()
         }
         val joined = sites.takeIf { it.isNotEmpty() }?.let { found ->
             SManga.create().apply {
-                url = WebSeries(query, found.map(Finding::url)).toString()
-                title = query
+                url = WebSeries(name, found.map(Finding::url)).toString()
+                title = name
                 thumbnail_url = found.firstNotNullOfOrNull(Finding::cover)
             }
         }
@@ -134,6 +137,8 @@ class WebSource : HttpSource() {
         val document = document(url)
         val series = WebScraper.series(document)
         if (!TitleMatch.isStrong(TitleMatch.score(series.title, titles))) return@attempt null
+        // A coloured edition is only kept when one was searched for: the web is where the original is looked for.
+        if (TitleMatch.isColored(series.title) && titles.none(TitleMatch::isColored)) return@attempt null
         val isChapter =
             WebScraper.chapterNumberOf(url, document.title()) != null && WebScraper.pages(document).isNotEmpty()
         val links = WebScraper.chapters(document)
@@ -222,10 +227,18 @@ class WebSource : HttpSource() {
     }
 
     /**
-     * DuckDuckGo turns away bursts of searches, so they go one at a time with a pause between them,
-     * and stop for a while once it answers with its robot check.
+     * Google through Gemini when the reader gave a key. Otherwise DuckDuckGo, which turns away bursts of
+     * searches, so they go one at a time with a pause between them, and stop for a while once it answers
+     * with its robot check.
      */
-    private suspend fun webResults(query: String): List<String> = searchGate.withLock {
+    private suspend fun webResults(query: String): List<String> {
+        if (gemini.isAvailable) {
+            gemini.pages(query).takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        return freeResults(query)
+    }
+
+    private suspend fun freeResults(query: String): List<String> = searchGate.withLock {
         if (System.currentTimeMillis() < blockedUntil) return@withLock emptyList()
         val wait = lastSearchAt + SEARCH_GAP_MS - System.currentTimeMillis()
         if (wait > 0) delay(wait)
@@ -302,6 +315,9 @@ class WebSource : HttpSource() {
     companion object {
         /** Fixed, so series found on the web keep working across installs and backups. */
         const val ID = 4_891_270_117_303_402_841L
+
+        /** Joins the names a series may go by into one search. */
+        const val ALTERNATIVES = " || "
         private const val MAX_SITES = 10
         private const val MAX_CHANNELS = 3
         private const val MAX_GAP_SEARCHES = 5

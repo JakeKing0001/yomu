@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -37,6 +39,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -44,6 +47,7 @@ import dev.zacsweers.metrox.viewmodel.metroViewModel
 import eu.kanade.presentation.components.TabContent
 import eu.kanade.presentation.manga.components.MangaCover
 import mihon.core.navigation.DiscoverRoute
+import mihon.core.navigation.GlobalSearchRoute
 import mihon.core.navigation.LocalNavigator
 import mihon.core.navigation.MangaRoute
 import mihon.icons.materialsymbols.MaterialSymbols
@@ -85,11 +89,16 @@ private fun ForYouContent(contentPadding: PaddingValues) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // A title typed here, or a description of one, is also looked up in every source and on the web.
+        val searchEverywhere = { navigator.push(GlobalSearchRoute(query.trim())) }
         item(span = { GridItemSpan(maxLineSpan) }, key = "search") {
-            MemorySearchField(query = query, onChange = viewModel::search)
+            MemorySearchField(query = query, onChange = viewModel::search, onSearch = searchEverywhere)
         }
 
         if (isSearching) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "everywhere") {
+                SearchEverywhereRow(query.trim(), onClick = searchEverywhere)
+            }
             if (state.results.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "noResults") {
                     Text(
@@ -171,7 +180,38 @@ private fun ForYouContent(contentPadding: PaddingValues) {
 }
 
 @Composable
-private fun MemorySearchField(query: String, onChange: (String) -> Unit) {
+private fun SearchEverywhereRow(query: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(colors.primaryContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(MaterialSymbols.Rounded.Search, contentDescription = null, tint = colors.onPrimaryContainer)
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(MR.strings.yomu_memory_search_everywhere, query),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onPrimaryContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(MR.strings.yomu_memory_search_everywhere_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onPrimaryContainer.copy(alpha = 0.8f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun MemorySearchField(query: String, onChange: (String) -> Unit, onSearch: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Row(
         modifier = Modifier
@@ -198,6 +238,8 @@ private fun MemorySearchField(query: String, onChange: (String) -> Unit) {
                 value = query,
                 onValueChange = onChange,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { if (query.isNotBlank()) onSearch() }),
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 modifier = Modifier.fillMaxWidth(),

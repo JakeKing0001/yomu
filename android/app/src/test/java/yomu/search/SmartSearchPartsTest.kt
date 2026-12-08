@@ -124,9 +124,11 @@ class SmartSearchPartsTest {
     fun `adult extensions and genres stay out of searches`() {
         assertTrue(PackEntry("p", "n", 1, emptyList(), 0, warning = "NSFW").isAdult)
         assertFalse(PackEntry("p", "n", 1, emptyList(), 0, warning = "MIXED").isAdult)
-        assertTrue(SmartSearch.isAdultGenre("Romance, Hentai"))
-        assertTrue(SmartSearch.isAdultGenre("Smut, Drama"))
-        assertFalse(SmartSearch.isAdultGenre("Action, Fantasy, Adventure"))
-        assertFalse(SmartSearch.isAdultGenre(null))
+        assertTrue(AdultFilter.isAdultGenre("Romance, Hentai"))
+        assertTrue(AdultFilter.isAdultGenre("Smut, Drama"))
+        assertFalse(AdultFilter.isAdultGenre("Action, Fantasy, Adventure"))
+        assertFalse(AdultFilter.isAdultGenre(null))
+        assertTrue(AdultFilter.isAdult("Some Title (Hentai)", null))
+        assertFalse(AdultFilter.isAdult("Sailor Moon", "Shoujo, Romance"))
     }
 }
