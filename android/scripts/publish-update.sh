@@ -25,6 +25,22 @@ for abi in armeabi-v7a arm64-v8a x86 x86_64 universal; do
     assets+=("$dest")
 done
 
+# Copies named for people choosing by hand; installed copies update from the names above.
+declare -A readable=(
+    [arm64-v8a]="Yomu-telefono-moderno-64bit.apk"
+    [armeabi-v7a]="Yomu-telefono-vecchio-32bit.apk"
+    [universal]="Yomu-qualsiasi-telefono.apk"
+)
+for abi in "${!readable[@]}"; do
+    dest="build/${readable[$abi]}"
+    cp "build/yomu-$abi.apk" "$dest"
+    assets+=("$dest")
+done
+notes="$notes
+
+Quale scaricare: «Yomu-telefono-moderno-64bit» va bene per quasi tutti i telefoni. Se dà «App non installata», \
+prendi «Yomu-telefono-vecchio-32bit». Se non sai quale, «Yomu-qualsiasi-telefono» funziona ovunque ma pesa di più."
+
 gh release create "android-v$code" "${assets[@]}" \
     --repo "$repository" \
     --target "$commit" \
