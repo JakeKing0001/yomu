@@ -3,6 +3,7 @@ package yomu.search
 import androidx.compose.runtime.Immutable
 import dev.zacsweers.metro.Inject
 import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -22,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.floor
 import kotlin.time.Duration.Companion.seconds
 
-enum class SmartStep { Idle, Titles, Italian, PreparingOthers, OtherLanguages, Web, Done }
+enum class SmartStep { Idle, Titles, Italian, PreparingOthers, OtherLanguages, Everywhere, Web, Done }
 
 @Immutable
 data class SearchHit(
@@ -148,47 +149,67 @@ class SmartSearch(
             ).distinctBy(CatalogueSource::id)
             // Mangaworld has the most Italian scans, so it's asked first.
             .sortedBy { !isMangaworld(it) }
+        val loadOthers = suspend {
+            (
+                installed.filter { it.lang in OTHER_LANGUAGES } +
+                    searchPack.load(packEntries.filter { entry -> entry.sources.any { it.lang in OTHER_LANGUAGES } })
+                        .filter { it.lang in OTHER_LANGUAGES }
+                )
+                .distinctBy(CatalogueSource::id)
+                .sortedBy { OTHER_LANGUAGES.indexOf(it.lang) }
+        }
+        val webSearch = suspend {
+            val filters = FilterList(WebSource.ItalianOnly(italianOnly))
+            search(webSource, listOf(webQuery(titles, facts)), tier = 3, filters = filters)?.let { hit ->
+                update { state -> state.copy(hits = (state.hits + hit).sortedWith(HIT_ORDER)) }
+            }
+        }
+
+        // A reader waits for the results, so every language and the web are searched at once.
+        if (alwaysWeb && everywhere && !stopAtFirst) {
+            update { it.copy(step = SmartStep.Everywhere, done = 0, total = 0) }
+            coroutineScope {
+                launch { webSearch() }
+                launch { searchTier(italian, titles.take(ITALIAN_TITLES), tier = 1, update = update, add = true) }
+                if (!italianOnly) {
+                    launch {
+                        searchTier(
+                            loadOthers(),
+                            titles.take(OTHER_TITLES),
+                            tier = 2,
+                            stopAfter = ENOUGH_ELSEWHERE,
+                            update = update,
+                            add = true,
+                        )
+                    }
+                }
+            }
+            update { it.copy(step = SmartStep.Done) }
+            return
+        }
+
         val firstOnly = if (stopAtFirst) 1 else null
-        val italianHits =
-            searchTier(italian, titles.take(ITALIAN_TITLES), tier = 1, stopAfter = firstOnly, update = update)
-        val inItalian = italianHits.size
+        val inItalian =
+            searchTier(italian, titles.take(ITALIAN_TITLES), tier = 1, stopAfter = firstOnly, update = update).size
         if (inItalian > 0 && !everywhere) {
             update { it.copy(step = SmartStep.Done) }
             return
         }
-        // For a reader, the web puts the series together when Italian sources only have it coloured or in part.
-        val webQuery = webQuery(titles, facts)
-        val webWanted = inItalian == 0 ||
-            (
-                alwaysWeb && (
-                    gemini.isAvailable || lacksOriginal(
-                        titles,
-                        italianHits,
-                    ) || isIncomplete(facts, italianHits)
-                    )
-                )
         if (italianOnly) {
-            if (webWanted) searchWeb(webQuery, update)
+            if (inItalian == 0) {
+                update { it.copy(step = SmartStep.Web, done = 0, total = 1) }
+                webSearch()
+            }
             update { it.copy(step = SmartStep.Done) }
             return
         }
 
         update { it.copy(step = SmartStep.PreparingOthers) }
-        val others = (
-            installed.filter { it.lang in OTHER_LANGUAGES } +
-                searchPack.load(
-                    packEntries.filter { entry ->
-                        entry.sources.any { it.lang in OTHER_LANGUAGES }
-                    },
-                )
-                    .filter { it.lang in OTHER_LANGUAGES }
-            )
-            .distinctBy(CatalogueSource::id)
-            .sortedBy { OTHER_LANGUAGES.indexOf(it.lang) }
+        val others = loadOthers()
         update { it.copy(step = SmartStep.OtherLanguages) }
         coroutineScope {
             // The web takes longest, so it starts now and is only shown if no extension has the series.
-            val fromWeb = if (webWanted) async { search(webSource, listOf(webQuery), tier = 3) } else null
+            val fromWeb = if (inItalian == 0) async { webSearch() } else null
             val elsewhere = searchTier(
                 others,
                 titles.take(OTHER_TITLES),
@@ -196,23 +217,14 @@ class SmartSearch(
                 stopAfter = firstOnly ?: ENOUGH_ELSEWHERE,
                 update = update,
             ).size
-            if (fromWeb != null && (inItalian > 0 || elsewhere == 0)) {
+            if (fromWeb != null && elsewhere == 0) {
                 update { it.copy(step = SmartStep.Web, done = 0, total = 1) }
-                fromWeb?.await()?.let { hit ->
-                    update { state -> state.copy(hits = (state.hits + hit).sortedWith(HIT_ORDER)) }
-                }
+                fromWeb.await()
             } else {
                 fromWeb?.cancel()
             }
         }
         update { it.copy(step = SmartStep.Done) }
-    }
-
-    private suspend fun searchWeb(query: String, update: ((SmartSearchState) -> SmartSearchState) -> Unit) {
-        update { it.copy(step = SmartStep.Web, done = 0, total = 1) }
-        search(webSource, listOf(query), tier = 3)?.let { hit ->
-            update { state -> state.copy(hits = (state.hits + hit).sortedWith(HIT_ORDER)) }
-        }
     }
 
     /** The series' best known name first, which the web searches for, then the others pages may use. */
@@ -222,26 +234,17 @@ class SmartSearch(
             .joinToString(WebSource.ALTERNATIVES)
     }
 
-    /** Italian sources have the series only in a coloured edition, when the original was searched for. */
-    private fun lacksOriginal(titles: List<String>, hits: List<SearchHit>): Boolean {
-        if (hits.isEmpty() || titles.any(TitleMatch::isColored)) return false
-        return hits.all { hit -> hit.manga.all { TitleMatch.isColored(it.title) } }
-    }
-
-    private fun isIncomplete(facts: SeriesFacts?, hits: List<SearchHit>): Boolean {
-        val total = facts?.chapters ?: return false
-        return hits.isNotEmpty() && hits.none { (it.chapters ?: 0) >= total }
-    }
-
     private suspend fun searchTier(
         sources: List<CatalogueSource>,
         titles: List<String>,
         tier: Int,
         stopAfter: Int? = null,
         update: ((SmartSearchState) -> SmartSearchState) -> Unit,
+        add: Boolean = false,
     ): List<SearchHit> {
         val usable = sources.filter { health.isUsable(it.id) }
-        update { it.copy(done = 0, total = usable.size) }
+        // Tiers searched together share one count.
+        update { if (add) it.copy(total = it.total + usable.size) else it.copy(done = 0, total = usable.size) }
         val strong = AtomicInteger()
         val hits = Collections.synchronizedList(ArrayList<SearchHit>())
         val gate = Semaphore(PARALLEL_SOURCES)
@@ -266,10 +269,15 @@ class SmartSearch(
         return hits.toList()
     }
 
-    private suspend fun search(source: CatalogueSource, titles: List<String>, tier: Int): SearchHit? {
+    private suspend fun search(
+        source: CatalogueSource,
+        titles: List<String>,
+        tier: Int,
+        filters: FilterList? = null,
+    ): SearchHit? {
         return try {
             val found = withTimeoutOrNull(if (source is WebSource) WEB_TIMEOUT else SEARCH_TIMEOUT) {
-                titles.flatMap { title -> source.getSearchManga(1, title, source.getFilterList()).mangas }
+                titles.flatMap { title -> source.getSearchManga(1, title, filters ?: source.getFilterList()).mangas }
                     .distinctBy(SManga::url)
             }
             if (found == null) {
@@ -348,7 +356,7 @@ class SmartSearch(
         private const val ENOUGH_ELSEWHERE = 6
         private val SEARCH_TIMEOUT = 8.seconds
         private val WEB_TIMEOUT = 60.seconds
-        private val CHAPTERS_TIMEOUT = 15.seconds
+        private val CHAPTERS_TIMEOUT = 10.seconds
 
         /** Languages with plenty of releases; a reader can translate them in Studio. */
         private val OTHER_LANGUAGES =

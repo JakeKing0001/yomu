@@ -80,6 +80,8 @@ class ChapterFiller(
 
     private suspend fun borrow(manga: Manga): Int {
         val existing = chapterRepository.getChapterByMangaId(manga.id)
+        // A series read by whole volumes would get the same story again as chapters.
+        if (existing.isNotEmpty() && existing.all { VOLUME.containsMatchIn(it.name) }) return 0
         val have = existing.filter { it.isRecognizedNumber }.map { it.chapterNumber }.toMutableList()
         val added = ArrayList<Chapter>()
         val now = Clock.System.now()
@@ -196,6 +198,7 @@ class ChapterFiller(
 
     private companion object {
         const val ITALIAN = "it"
+        val VOLUME = Regex("""^\s*(?:vol(?:ume)?|tomo)\.?\s*\d""", RegexOption.IGNORE_CASE)
         const val MAX_SOURCES = 6
         const val PARALLEL_SOURCES = 3
         val RETRY_AFTER = 12.hours

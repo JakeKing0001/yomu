@@ -3,6 +3,7 @@ package yomu.search
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,6 +54,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.SourceFilter
 import eu.kanade.tachiyomi.util.system.LocaleHelper
 import eu.kanade.tachiyomi.util.system.toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,10 +63,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import logcat.LogPriority
 import mihon.core.navigation.BrowseSourceRoute
 import mihon.core.navigation.LocalNavigator
 import mihon.core.navigation.MangaRoute
+import mihon.domain.manga.model.toDomainManga
+import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.manga.interactor.GetManga
+import tachiyomi.domain.manga.interactor.NetworkToLocalManga
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.components.material.Scaffold
@@ -78,6 +86,8 @@ class SmartSearchViewModel(
     private val searchPack: SearchPack,
     private val getManga: GetManga,
     private val preferences: YomuPreferences,
+    private val webSource: WebSource,
+    private val networkToLocalManga: NetworkToLocalManga,
 ) : ViewModel() {
 
     @AssistedFactory
@@ -114,6 +124,25 @@ class SmartSearchViewModel(
             smartSearch.run(query, italianOnly = preferences.searchItalianOnly.get(), alwaysWeb = true) { change ->
                 _state.update(change)
             }
+        }
+    }
+
+    /** Makes a source out of a link to any site, a Telegram channel or an Internet Archive item. */
+    fun openLink(link: String, onDone: (Long?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _opening.value = true
+            val id = try {
+                webSource.fromLink(link)?.let { found ->
+                    networkToLocalManga(listOf(found.toDomainManga(WebSource.ID))).firstOrNull()?.id
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logcat(LogPriority.WARN, e) { "Couldn't make a source from a link" }
+                null
+            }
+            _opening.value = false
+            withContext(Dispatchers.Main) { onDone(id) }
         }
     }
 
@@ -162,8 +191,21 @@ fun SmartSearchScreen(searchQuery: String) {
         }
     }
     var fromWeb by remember { mutableStateOf<Manga?>(null) }
+    var pastingLink by remember { mutableStateOf(false) }
+    if (pastingLink) {
+        LinkDialog(
+            onConfirm = { link ->
+                pastingLink = false
+                viewModel.openLink(link) { id ->
+                    if (id != null) navigator.push(MangaRoute(id, true)) else context.toast(MR.strings.yomu_link_failed)
+                }
+            },
+            onDismiss = { pastingLink = false },
+        )
+    }
     val openManga: (Source, Manga) -> Unit = { source, manga ->
-        if (source.id == WebSource.ID) {
+        // Only a series joined from several sites takes a while to put together; anything else opens at once.
+        if (source.id == WebSource.ID && WebSource.WebSeries.parse(manga.url) != null) {
             fromWeb = manga
         } else {
             open(source) { navigator.push(MangaRoute(manga.id, true)) }
@@ -217,8 +259,12 @@ fun SmartSearchScreen(searchQuery: String) {
             }
             if (state.showWebFallback) {
                 item(key = "web") {
-                    WebFallback(state.alternatives.firstOrNull() ?: state.query.orEmpty())
+                    WebFallback(state.alternatives.firstOrNull() ?: state.query.orEmpty(), state.italianOnly)
                 }
+            }
+            // Offered even when sources have the series, for a reader who prefers a site of their own.
+            if (state.step != SmartStep.Idle) {
+                item(key = "link") { LinkRow(onClick = { pastingLink = true }) }
             }
         }
     }
@@ -227,6 +273,7 @@ fun SmartSearchScreen(searchQuery: String) {
 /** The language, and how many chapters the series has there against how many it has in all. */
 @Composable
 private fun hitSubtitle(hit: SearchHit, facts: SeriesFacts?): String {
+    if (hit.source.id == WebSource.ID) return stringResource(MR.strings.yomu_smart_web_hit)
     val language = LocaleHelper.getLocalizedDisplayName(hit.source.lang)
     val chapters = hit.chapters ?: return language
     val total = facts?.chapters
@@ -275,6 +322,8 @@ private fun SearchStatus(state: SmartSearchState, opening: Boolean, onItalianOnl
             state.step == SmartStep.PreparingOthers -> stringResource(MR.strings.yomu_smart_preparing)
             state.step == SmartStep.OtherLanguages ->
                 stringResource(MR.strings.yomu_smart_others, state.done, state.total)
+            state.step == SmartStep.Everywhere ->
+                stringResource(MR.strings.yomu_smart_everywhere, state.done, state.total)
             state.step == SmartStep.Web -> stringResource(MR.strings.yomu_smart_web_searching)
             else -> null
         }
@@ -325,6 +374,57 @@ private fun SeriesFactsCard(facts: SeriesFacts) {
     }
 }
 
+@Composable
+private fun LinkRow(onClick: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = stringResource(MR.strings.yomu_link_title),
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+        )
+        Text(
+            text = stringResource(MR.strings.yomu_link_summary),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun LinkDialog(onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
+    var link by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(MR.strings.yomu_link_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(stringResource(MR.strings.yomu_link_text))
+                OutlinedTextField(
+                    value = link,
+                    onValueChange = { link = it },
+                    placeholder = { Text("https://…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(link) }, enabled = link.isNotBlank()) {
+                Text(stringResource(MR.strings.yomu_link_create))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(MR.strings.action_cancel)) } },
+    )
+}
+
 /** The series is only put together from the web pages once the reader asks for it, since that takes a while. */
 @Composable
 private fun WebSeriesDialog(manga: Manga, onConfirm: () -> Unit, onDismiss: () -> Unit) {
@@ -339,7 +439,7 @@ private fun WebSeriesDialog(manga: Manga, onConfirm: () -> Unit, onDismiss: () -
 }
 
 @Composable
-private fun WebFallback(title: String) {
+private fun WebFallback(title: String, italianOnly: Boolean) {
     val context = LocalContext.current
     val openSearch: (String) -> Unit = { query ->
         val uri = Uri.parse("https://duckduckgo.com/").buildUpon().appendQueryParameter("q", query).build()
@@ -359,7 +459,9 @@ private fun WebFallback(title: String) {
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
         )
         Text(
-            text = stringResource(MR.strings.yomu_smart_not_found_summary),
+            text = stringResource(
+                if (italianOnly) MR.strings.yomu_smart_not_found_italian else MR.strings.yomu_smart_not_found_summary,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

@@ -1,10 +1,28 @@
 package yomu.web
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class WebScraperTest {
+
+    @Test
+    fun `a site offering whole volumes gives volumes, never read as chapters`() {
+        val html = """
+            <h1>Sailor Moon</h1>
+            <a href="/manga/sailor-moon/volume-1/">Volume 1</a>
+            <a href="/manga/sailor-moon/volume-2/">Volume 2</a>
+            <a href="/manga/sailor-moon/volume-3/">Volume 3</a>
+        """.trimIndent()
+
+        val links = WebScraper.chapters(WebScraper.parse(html, "https://a.it/manga/sailor-moon/"))
+
+        assertEquals(listOf("Volume 3", "Volume 2", "Volume 1"), links.map { it.name })
+        assertTrue(links.all { it.isVolume })
+        assertTrue(WebScraper.isVolumeName("Vol. 4"))
+        assertFalse(WebScraper.isVolumeName("Vol. 4 Capitolo 30"))
+    }
 
     @Test
     fun `finds the chapters a series page links to, newest first`() {

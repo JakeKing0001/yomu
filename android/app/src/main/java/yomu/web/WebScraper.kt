@@ -12,9 +12,17 @@ import java.net.URLDecoder
  */
 object WebScraper {
 
+    private val ITALIAN_SCAN = Regex("""\b(?:scan|sub) ?ita\b|\bcapitolo \d""")
+    private val NOT_LETTER = Regex("""[^\p{L}]+""")
+    private val ITALIAN_WORDS =
+        setOf("capitolo", "capitoli", "leggi", "della", "delle", "degli", "anche", "sono", "questo", "nella", "gli")
+    private val ENGLISH_WORDS =
+        setOf("chapter", "chapters", "read", "the", "and", "this", "with", "latest", "of")
+
     data class Series(val url: String, val title: String, val cover: String?)
 
-    data class ChapterLink(val url: String, val name: String, val number: Float)
+    /** A chapter, or a whole volume when [isVolume]: a volume's number is never a chapter number. */
+    data class ChapterLink(val url: String, val name: String, val number: Float, val isVolume: Boolean = false)
 
     data class TelegramPost(val id: Long, val text: String, val photos: List<String>)
 
@@ -22,6 +30,10 @@ object WebScraper {
         """(?:chapter|capitolo|cap|ch|chap|episodio|episode|ep)\.?\s*[-_#:]?\s*(\d+(?:[.,]\d+)?)""",
         RegexOption.IGNORE_CASE,
     )
+    private val VOLUME_IN_TEXT =
+        Regex("""\b(?:volume|vol|tomo|tankobon)\.?\s*[-_#:]?\s*(\d+(?:[.,]\d+)?)""", RegexOption.IGNORE_CASE)
+    private val VOLUME_IN_PATH =
+        Regex("""(?:volume|vol|tomo)[-_/]?(\d+(?:[.-]\d+)?)(?:/|$)""", RegexOption.IGNORE_CASE)
     private const val MIN_SLUG = 3
     private val SECTIONS = setOf(
         "comic", "comics", "manga", "manhua", "manhwa", "series", "serie", "read", "title", "webtoon", "webtoons",
@@ -50,26 +62,45 @@ object WebScraper {
 
     fun parse(html: String, url: String): Document = Jsoup.parse(html, url)
 
-    /** Chapters linked from a series page on its own site, newest first. */
+    /**
+     * Chapters linked from a series page on its own site, newest first. A site that only offers whole volumes
+     * gives those instead, marked as volumes.
+     */
     fun chapters(document: Document): List<ChapterLink> {
         val page = document.location().toHttpUrlOrNull() ?: return emptyList()
         // Sidebars link the latest chapters of other series, so a chapter must belong to this one.
         val slug = seriesSlug(page.pathSegments)
-        val byNumber = LinkedHashMap<Float, ChapterLink>()
+        val chapters = LinkedHashMap<Float, ChapterLink>()
+        val volumes = LinkedHashMap<Float, ChapterLink>()
         document.select("a[href]").forEach { link ->
             val url = link.absUrl("href").substringBefore('#')
             val parsed = url.toHttpUrlOrNull() ?: return@forEach
             if (parsed.host != page.host || url == document.location()) return@forEach
             if (slug != null && !parsed.encodedPath.contains(slug, ignoreCase = true)) return@forEach
             val label = link.text().trim()
-            val match = CHAPTER_IN_PATH.find(parsed.encodedPath) ?: CHAPTER_IN_TEXT.find(label) ?: return@forEach
-            val number = match.groupValues[1].replace(',', '.').replace('-', '.').toFloatOrNull() ?: return@forEach
             // Link texts carry dates and view counts, so the name is rebuilt from the number.
-            byNumber.putIfAbsent(number, ChapterLink(url, "Capitolo ${formatNumber(number)}", number))
+            val chapter = CHAPTER_IN_PATH.find(parsed.encodedPath) ?: CHAPTER_IN_TEXT.find(label)
+            if (chapter != null) {
+                val number = numberIn(chapter) ?: return@forEach
+                chapters.putIfAbsent(number, ChapterLink(url, "Capitolo ${formatNumber(number)}", number))
+                return@forEach
+            }
+            val volume = VOLUME_IN_PATH.find(parsed.encodedPath) ?: VOLUME_IN_TEXT.find(label) ?: return@forEach
+            val number = numberIn(volume) ?: return@forEach
+            volumes.putIfAbsent(number, ChapterLink(url, "Volume ${formatNumber(number)}", number, isVolume = true))
         }
-        if (byNumber.size < MIN_CHAPTERS) return emptyList()
-        return byNumber.values.sortedByDescending(ChapterLink::number)
+        val found = if (chapters.size >= MIN_CHAPTERS) chapters else volumes
+        if (found.size < MIN_CHAPTERS) return emptyList()
+        return found.values.sortedByDescending(ChapterLink::number)
     }
+
+    /** Whether a name says it's a whole volume rather than a chapter. */
+    fun isVolumeName(name: String): Boolean {
+        return VOLUME_IN_TEXT.containsMatchIn(name) && !CHAPTER_IN_TEXT.containsMatchIn(name)
+    }
+
+    private fun numberIn(match: MatchResult) =
+        match.groupValues[1].replace(',', '.').replace('-', '.').toFloatOrNull()
 
     /** The path segment naming the series: the last one that isn't a chapter, a language or a section. */
     private fun seriesSlug(segments: List<String>): String? {
@@ -90,6 +121,18 @@ object WebScraper {
             IMAGE_IN_SCRIPT.findAll(script.data()).map { it.value.replace("\\/", "/") }.toList()
         }
         return largestFolder(fromScripts).orEmpty()
+    }
+
+    /** Whether a page is written in Italian, by its declared language or, when it has none, by its words. */
+    fun isItalian(document: Document): Boolean {
+        val lang = document.selectFirst("html")?.attr("lang").orEmpty().lowercase()
+        if (lang.startsWith("it")) return true
+        val text = (document.title() + " " + document.body()?.text().orEmpty()).lowercase()
+        if (ITALIAN_SCAN.containsMatchIn(text)) return true
+        val words = text.split(NOT_LETTER)
+        val italian = words.count { it in ITALIAN_WORDS }
+        val english = words.count { it in ENGLISH_WORDS }
+        return italian > english
     }
 
     fun series(document: Document): Series {

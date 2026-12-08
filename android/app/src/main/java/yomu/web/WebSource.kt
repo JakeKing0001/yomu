@@ -5,6 +5,7 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import eu.kanade.tachiyomi.network.GET
 import eu.kanade.tachiyomi.network.await
+import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -58,32 +59,112 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
 
     override suspend fun getLatestUpdates(page: Int) = MangasPage(emptyList(), false)
 
+    override fun getFilterList() = FilterList(ItalianOnly())
+
+    /** Searches only for Italian scans, and keeps only pages written in Italian. */
+    class ItalianOnly(state: Boolean = false) : Filter.CheckBox("Solo italiano", state)
+
     override suspend fun getSearchManga(page: Int, query: String, filters: FilterList): MangasPage {
         if (page > 1 || query.isBlank()) return MangasPage(emptyList(), false)
         // The search may name the series in several ways: the first is searched for, any of them is recognized.
         val titles = query.split(ALTERNATIVES).map(String::trim).filter(String::isNotEmpty)
         val name = titles.first()
-        val urls = SEARCHES.flatMap { template -> webResults(template.replace("%s", name)) }
+        val italian = filters.filterIsInstance<ItalianOnly>().any { it.state }
+        val searches = if (italian) ITALIAN_SEARCHES else ITALIAN_SEARCHES + OTHER_SEARCHES
+        val telegram = if (italian) "site:t.me $name ita" else "site:t.me $name"
+
+        return coroutineScope {
+            val archived = async { attempt { fromArchive(titles, italian) }.orEmpty() }
+            // Reading sites can be slow to answer: what they found in time is kept, and the archive's
+            // results never wait for them.
+            val fromSites = withTimeoutOrNull(SITES_BUDGET) {
+                sitesAndChannels(searches.map { it.replace("%s", name) }, telegram, name, titles, italian)
+            }.orEmpty()
+            MangasPage(fromSites.take(1) + archived.await() + fromSites.drop(1), false)
+        }
+    }
+
+    /** The series joined from the reading sites found, then the Telegram channels posting it. */
+    private suspend fun sitesAndChannels(
+        searches: List<String>,
+        telegram: String,
+        name: String,
+        titles: List<String>,
+        italian: Boolean,
+    ): List<SManga> = coroutineScope {
+        val gate = Semaphore(PARALLEL)
+        val found = (searches + telegram).map { search -> async { webResults(search) } }.awaitAll()
+        val urls = found.dropLast(1).flatten()
             .filter(::isReadingSite)
             .distinctBy { it.toHttpUrlOrNull()?.host }
             .take(MAX_SITES)
-        val channels = webResults("site:t.me $name").mapNotNull(WebScraper::telegramChannel).distinct()
-            .take(MAX_CHANNELS)
-
-        val gate = Semaphore(PARALLEL)
-        val (sites, posts) = coroutineScope {
-            val sites = urls.map { url -> async { gate.withPermit { finding(url, titles) } } }
-            val posts = channels.map { channel -> async { gate.withPermit { channelSeries(channel, name) } } }
-            sites.awaitAll().filterNotNull() to posts.awaitAll().filterNotNull()
-        }
-        val joined = sites.takeIf { it.isNotEmpty() }?.let { found ->
+        val channels = found.last().mapNotNull(WebScraper::telegramChannel).distinct().take(MAX_CHANNELS)
+        val sites = urls.map { url -> async { gate.withPermit { finding(url, titles, italian) } } }
+        val posts = channels.map { channel -> async { gate.withPermit { channelSeries(channel, name) } } }
+        val joined = sites.awaitAll().filterNotNull().takeIf { it.isNotEmpty() }?.let { sites ->
             SManga.create().apply {
-                url = WebSeries(name, found.map(Finding::url)).toString()
+                url = WebSeries(name, sites.map(Finding::url)).toString()
                 title = name
-                thumbnail_url = found.firstNotNullOfOrNull(Finding::cover)
+                thumbnail_url = sites.firstNotNullOfOrNull(Finding::cover)
             }
         }
-        return MangasPage(listOfNotNull(joined) + posts, false)
+        listOfNotNull(joined) + posts.awaitAll().filterNotNull()
+    }
+
+    /** Whether a book is as long as a volume, which a single chapter never is. */
+    private suspend fun isLong(book: InternetArchive.Book): Boolean {
+        val listing = attempt {
+            client.newCall(GET(InternetArchive.listingUrl(book), headers)).await().use { it.body.string() }
+        } ?: return false
+        return InternetArchive.pictureNames(listing, book).size >= VOLUME_PAGES
+    }
+
+    /** Items on the Internet Archive named like the series, each with its volumes or chapters. */
+    private suspend fun fromArchive(titles: List<String>, italian: Boolean): List<SManga> {
+        val text = client.newCall(GET(InternetArchive.searchUrl(titles, italian), headers)).await().use { response ->
+            if (!response.isSuccessful) return emptyList()
+            response.body.string()
+        }
+        return InternetArchive.parseSearch(text)
+            .filter { TitleMatch.isStrong(TitleMatch.score(it.title, titles)) }
+            .filter { !TitleMatch.isFanWork(it.title) || titles.any(TitleMatch::isFanWork) }
+            .filterNot { InternetArchive.isNotTheStory(it.title) }
+            .sortedBy { !InternetArchive.isManga(it.title) }
+            .take(MAX_ARCHIVE_ITEMS)
+            .map(::archiveManga)
+    }
+
+    private fun archiveManga(item: InternetArchive.Item) = SManga.create().apply {
+        url = InternetArchive.PREFIX + item.identifier
+        title = item.title
+        thumbnail_url = InternetArchive.coverUrl(item.identifier)
+    }
+
+    /**
+     * The series a link leads to: an Internet Archive item, a Telegram channel, or a reading site's page of the
+     * series or of one of its chapters.
+     */
+    suspend fun fromLink(link: String): SManga? {
+        val url = link.trim().let { if (it.startsWith("http")) it else "https://$it" }
+        InternetArchive.identifierOf(url)?.let { identifier ->
+            val text = client.newCall(GET(InternetArchive.metadataUrl(identifier), headers)).await()
+                .use { it.body.string() }
+            if (InternetArchive.books(identifier, text).isEmpty()) return null
+            val title = InternetArchive.titleOf(text) ?: identifier
+            return archiveManga(InternetArchive.Item(identifier, title))
+        }
+        WebScraper.telegramChannel(url)?.let { channel ->
+            return channelSeries(channel, "")
+        }
+        val document = attempt { document(url) } ?: return null
+        val series = WebScraper.series(document)
+        val reads = WebScraper.pages(document).isNotEmpty() || WebScraper.chapters(document).isNotEmpty()
+        if (!reads) return null
+        return SManga.create().apply {
+            this.url = WebSeries(series.title, listOf(url)).toString()
+            title = series.title
+            thumbnail_url = series.cover
+        }
     }
 
     override suspend fun getMangaUpdate(
@@ -92,6 +173,34 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
+        if (manga.url.startsWith(InternetArchive.PREFIX) && InternetArchive.parseBook(manga.url) == null) {
+            val identifier = manga.url.removePrefix(InternetArchive.PREFIX)
+            manga.initialized = true
+            if (!fetchChapters) return SMangaUpdate(manga, chapters)
+            val text = client.newCall(GET(InternetArchive.metadataUrl(identifier), headers)).await()
+                .use { it.body.string() }
+            val books = InternetArchive.books(identifier, text)
+            val volumes = books.isNotEmpty() && (
+                books.all { InternetArchive.isVolume(it.name) } ||
+                    (books.none { InternetArchive.isChapter(it.name) } && isLong(books.first()))
+                )
+            val list = books.asReversed().map { book ->
+                SChapter.create().apply {
+                    url = book.toString()
+                    val number = InternetArchive.numberOf(book.name)
+                    name = when {
+                        volumes && number != null -> "Volume ${number.toString().removeSuffix(".0")}"
+                        number != null && !InternetArchive.isVolume(book.name) ->
+                            "Capitolo ${number.toString().removeSuffix(".0")}"
+                        else -> book.name
+                    }
+                    // A volume's number would read as a chapter's and make the series look like it misses chapters.
+                    chapter_number = if (volumes || InternetArchive.isVolume(book.name)) -1f else number ?: -1f
+                    scanlator = "Internet Archive"
+                }
+            }
+            return SMangaUpdate(manga, list)
+        }
         TelegramRef.parse(manga.url)?.let { telegram ->
             val posts = WebScraper.telegramPosts(document(telegram.searchUrl()))
             val list = posts.sortedByDescending { it.id }.mapIndexed { index, post ->
@@ -109,6 +218,14 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
+        InternetArchive.parseBook(chapter.url)?.let { book ->
+            val listing = client.newCall(GET(InternetArchive.listingUrl(book), headers)).await()
+                .use { it.body.string() }
+            val details = InternetArchive.detailsUrl(book.identifier)
+            return InternetArchive.pictureNames(listing, book).mapIndexed { index, picture ->
+                Page(index, details, InternetArchive.pictureUrl(book, picture))
+            }
+        }
         val images = if (chapter.url.toHttpUrlOrNull()?.host == "t.me") {
             WebScraper.telegramPosts(document("${chapter.url}?embed=1&mode=tme")).flatMap { it.photos }
         } else {
@@ -118,12 +235,17 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
     }
 
     override fun getMangaUrl(manga: SManga): String {
+        if (manga.url.startsWith(InternetArchive.PREFIX)) {
+            return InternetArchive.detailsUrl(manga.url.removePrefix(InternetArchive.PREFIX).substringBefore('/'))
+        }
         return TelegramRef.parse(manga.url)?.let { "https://t.me/s/${it.channel}" }
             ?: WebSeries.parse(manga.url)?.sites?.firstOrNull()
             ?: manga.url
     }
 
-    override fun getChapterUrl(chapter: SChapter): String = chapter.url
+    override fun getChapterUrl(chapter: SChapter): String {
+        return InternetArchive.parseBook(chapter.url)?.let { InternetArchive.detailsUrl(it.identifier) } ?: chapter.url
+    }
 
     override fun imageRequest(page: Page): Request {
         // Image hosts often refuse pictures requested without the page that shows them.
@@ -133,10 +255,12 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
     private class Finding(val url: String, val cover: String?)
 
     /** A page that really is about the title and leads to chapters that read here. */
-    private suspend fun finding(url: String, titles: List<String>): Finding? = attempt {
+    private suspend fun finding(url: String, titles: List<String>, italian: Boolean): Finding? = attempt {
         val document = document(url)
         val series = WebScraper.series(document)
         if (!TitleMatch.isStrong(TitleMatch.score(series.title, titles))) return@attempt null
+        // Pages found for an Italian search can still be in English; only Italian ones count then.
+        if (italian && !WebScraper.isItalian(document)) return@attempt null
         // A coloured edition is only kept when one was searched for: the web is where the original is looked for.
         if (TitleMatch.isColored(series.title) && titles.none(TitleMatch::isColored)) return@attempt null
         val isChapter =
@@ -153,9 +277,13 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
      */
     private suspend fun assemble(series: WebSeries): List<SChapter> {
         val byNumber = LinkedHashMap<Float, WebScraper.ChapterLink>()
-        series.sites.mapNotNull { site -> attempt { chaptersFrom(site) } }
-            .filter { it.isNotEmpty() }
-            .sortedByDescending { it.size }
+        val listed = series.sites.mapNotNull { site -> attempt { chaptersFrom(site) } }.filter { it.isNotEmpty() }
+        val (inVolumes, inChapters) = listed.partition { links -> links.all(WebScraper.ChapterLink::isVolume) }
+        // Volumes and chapters can't be mixed or compared, so volumes are only kept when no site has chapters.
+        if (inChapters.isEmpty() && inVolumes.isNotEmpty()) {
+            return inVolumes.maxBy { it.size }.map { link -> chapterOf(link) }
+        }
+        inChapters.sortedByDescending { it.size }
             .forEach { links -> links.forEach { byNumber.putIfAbsent(it.number, it) } }
 
         val highest = byNumber.keys.maxOrNull()?.toInt() ?: 0
@@ -165,14 +293,15 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
         }
         if (byNumber.isEmpty()) findChapter(series.title, 1)?.let { byNumber[1f] = it }
 
-        return byNumber.values.sortedByDescending { it.number }.map { link ->
-            SChapter.create().apply {
-                url = link.url
-                name = link.name
-                chapter_number = link.number
-                scanlator = link.url.toHttpUrlOrNull()?.host?.removePrefix("www.")
-            }
-        }
+        return byNumber.values.sortedByDescending { it.number }.map(::chapterOf)
+    }
+
+    private fun chapterOf(link: WebScraper.ChapterLink) = SChapter.create().apply {
+        url = link.url
+        name = link.name
+        // A volume's number would read as a chapter's and make the series look like it misses chapters.
+        chapter_number = if (link.isVolume) -1f else link.number
+        scanlator = link.url.toHttpUrlOrNull()?.host?.removePrefix("www.")
     }
 
     /** The chapters a page links to, plus the page itself when it is a chapter. */
@@ -215,7 +344,7 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
             if (posts.isEmpty()) return@attempt null
             SManga.create().apply {
                 url = ref.toString()
-                title = "$query · @$channel"
+                title = if (query.isBlank()) "@$channel" else "$query · @$channel"
                 thumbnail_url = posts.maxBy { it.id }.photos.first()
             }
         }
@@ -294,7 +423,7 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
     /** A Telegram "series": the posts of one channel that match the searched title. */
     private data class TelegramRef(val channel: String, val query: String) {
         fun searchUrl() = "https://t.me/s/$channel".toHttpUrl().newBuilder()
-            .addQueryParameter("q", query)
+            .apply { if (query.isNotBlank()) addQueryParameter("q", query) }
             .build()
             .toString()
 
@@ -331,7 +460,15 @@ class WebSource(private val gemini: GeminiSearch) : HttpSource() {
         private val ENGINES = listOf("https://html.duckduckgo.com/html/", "https://lite.duckduckgo.com/lite/")
 
         /** What a reader would type to find the first chapter, in Italian and in English. */
-        private val SEARCHES = listOf("%s scan ita capitolo 1", "%s chapter 1", "%s manga")
+        private val ITALIAN_SEARCHES = listOf("%s scan ita", "%s scan ita capitolo 1")
+        private val OTHER_SEARCHES = listOf("%s chapter 1", "%s manga")
+        private const val MAX_ARCHIVE_ITEMS = 6
+
+        /** Under the time the search waits for the web, so what was found in time still shows. */
+        private val SITES_BUDGET = 45.seconds
+
+        /** Chapters run to a few dozen pages; a book this long is a volume. */
+        private const val VOLUME_PAGES = 80
 
         private val ADULT_HOST = Regex("""hentai|porn|xxx|rule34|sex|adult|manhwa18|18\+""", RegexOption.IGNORE_CASE)
 

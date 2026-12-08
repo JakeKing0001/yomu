@@ -1316,4 +1316,12 @@
     <string name="yomu_adult_title">Adult content</string>
     <string name="yomu_adult_off">Off: hentai and adult-only (NSFW) sources stay out of searches and listings</string>
     <string name="yomu_adult_on">On: adult series and NSFW sources show too</string>
+    <string name="yomu_smart_everywhere">Searching %1$d of %2$d sources, the web and Telegram…</string>
+    <string name="yomu_link_title">Have a link? Make it a source</string>
+    <string name="yomu_link_summary">Paste the address of any site, Telegram channel or archive that has the series</string>
+    <string name="yomu_link_text">Paste the page of the series, or of one of its chapters. Yomu reads the chapters from there and keeps it as a source.</string>
+    <string name="yomu_link_create">Create source</string>
+    <string name="yomu_link_failed">Couldn\'t find readable chapters at that link</string>
+    <string name="yomu_smart_not_found_italian">No Italian source has this series with chapters. Try all languages, the web or Telegram, or paste a link.</string>
+    <string name="yomu_smart_web_hit">Sites, Telegram channels and archives found on the web</string>
 </resources>

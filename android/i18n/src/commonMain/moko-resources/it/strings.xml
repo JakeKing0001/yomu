@@ -1124,4 +1124,12 @@
     <string name="yomu_adult_title">Contenuti per adulti</string>
     <string name="yomu_adult_off">Spento: hentai e fonti per adulti (NSFW) non compaiono nelle ricerche e negli elenchi</string>
     <string name="yomu_adult_on">Acceso: compaiono anche serie e fonti per adulti (NSFW)</string>
+    <string name="yomu_smart_everywhere">Cerco in %1$d di %2$d fonti, sul web e su Telegram…</string>
+    <string name="yomu_link_title">Hai un link? Creo la fonte</string>
+    <string name="yomu_link_summary">Incolla l\'indirizzo di un sito, di un canale Telegram o di un archivio che ha la serie</string>
+    <string name="yomu_link_text">Incolla la pagina della serie, o di un suo capitolo. Yomu legge i capitoli da lì e la tiene come fonte.</string>
+    <string name="yomu_link_create">Crea fonte</string>
+    <string name="yomu_link_failed">In quel link non ho trovato capitoli da leggere</string>
+    <string name="yomu_smart_not_found_italian">Nessuna fonte italiana ha questa serie con dei capitoli. Prova «Tutte le lingue», il web o Telegram, oppure incolla un link.</string>
+    <string name="yomu_smart_web_hit">Siti, canali Telegram e archivi trovati sul web</string>
 </resources>
