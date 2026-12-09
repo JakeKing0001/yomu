@@ -1324,4 +1324,6 @@
     <string name="yomu_link_failed">Couldn\'t find readable chapters at that link</string>
     <string name="yomu_smart_not_found_italian">No Italian source has this series with chapters. Try all languages, the web or Telegram, or paste a link.</string>
     <string name="yomu_smart_web_hit">Sites, Telegram channels and archives found on the web</string>
+    <string name="yomu_update_reinstall_title">Yomu can\'t update itself</string>
+    <string name="yomu_update_reinstall">This copy is signed differently from the updates, so Android refuses them. Back up your library, uninstall Yomu and install it from the releases page: from then on it updates itself. Tap to open the page.</string>
 </resources>

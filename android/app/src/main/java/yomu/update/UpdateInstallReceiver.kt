@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
+import android.net.Uri
+import androidx.core.app.NotificationCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -40,6 +42,19 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
             if (status != PackageInstaller.STATUS_SUCCESS) {
                 logcat(LogPriority.WARN) { "Update install ended with $status" }
+                val preferences = context.metroGraph<AppGraph>().yomuPreferences
+                preferences.updateNeedsConfirm.set(false)
+                // Without this the same update would be downloaded and refused again at every launch.
+                val version = intent.getLongExtra(EXTRA_VERSION, 0)
+                if (version > 0) preferences.updateRefused.set(version)
+                if (status == PackageInstaller.STATUS_FAILURE_CONFLICT ||
+                    status == PackageInstaller.STATUS_FAILURE_INCOMPATIBLE
+                ) {
+                    if (!preferences.updateForeign.get()) {
+                        preferences.updateForeign.set(true)
+                        notifyReinstall(context)
+                    }
+                }
             }
             return
         }
@@ -68,7 +83,31 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         }
     }
 
-    private companion object {
-        const val NOTIFICATION_ID = -8_101
+    companion object {
+        private const val NOTIFICATION_ID = -8_101
+        const val EXTRA_VERSION = "yomu_update_version"
+
+        /** Tells the reader, once, that only installing Yomu again from its releases brings updates. */
+        fun notifyReinstall(context: Context) {
+            val open = Intent(Intent.ACTION_VIEW, Uri.parse(YomuUpdater.RELEASES_PAGE))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.notify(NOTIFICATION_ID, Notifications.CHANNEL_COMMON) {
+                setSmallIcon(R.drawable.ic_mihon)
+                setContentTitle(context.stringResource(MR.strings.yomu_update_reinstall_title))
+                setContentText(context.stringResource(MR.strings.yomu_update_reinstall))
+                setStyle(
+                    NotificationCompat.BigTextStyle().bigText(context.stringResource(MR.strings.yomu_update_reinstall)),
+                )
+                setAutoCancel(true)
+                setContentIntent(
+                    PendingIntent.getActivity(
+                        context,
+                        1,
+                        open,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    ),
+                )
+            }
+        }
     }
 }

@@ -1132,4 +1132,6 @@
     <string name="yomu_link_failed">In quel link non ho trovato capitoli da leggere</string>
     <string name="yomu_smart_not_found_italian">Nessuna fonte italiana ha questa serie con dei capitoli. Prova «Tutte le lingue», il web o Telegram, oppure incolla un link.</string>
     <string name="yomu_smart_web_hit">Siti, canali Telegram e archivi trovati sul web</string>
+    <string name="yomu_update_reinstall_title">Yomu non riesce ad aggiornarsi</string>
+    <string name="yomu_update_reinstall">Questa copia è firmata in modo diverso dagli aggiornamenti, quindi Android li rifiuta. Fai un backup della libreria, disinstalla Yomu e installalo dalla pagina delle release: da lì in poi si aggiorna da solo. Tocca per aprire la pagina.</string>
 </resources>

@@ -344,12 +344,16 @@ fun YomuHubScreen() {
                     is UpdateStatus.Ready -> stringResource(MR.strings.yomu_update_waiting, status.versionCode)
                     UpdateStatus.Installing -> stringResource(MR.strings.yomu_update_installing)
                     UpdateStatus.Failed -> stringResource(MR.strings.yomu_update_failed)
+                    UpdateStatus.NeedsReinstall -> stringResource(MR.strings.yomu_update_reinstall)
                     UpdateStatus.Idle -> stringResource(MR.strings.yomu_update_tap, installed)
                 },
                 last = true,
             ) {
-                if (updateStatus !is UpdateStatus.Downloading && updateStatus != UpdateStatus.Checking) {
-                    UpdateWorker.runOnce(context, now = true)
+                when {
+                    updateStatus == UpdateStatus.NeedsReinstall ->
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(YomuUpdater.RELEASES_PAGE)))
+                    updateStatus !is UpdateStatus.Downloading && updateStatus != UpdateStatus.Checking ->
+                        UpdateWorker.runOnce(context, now = true)
                 }
             }
 

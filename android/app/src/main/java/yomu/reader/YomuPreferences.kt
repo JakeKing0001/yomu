@@ -90,6 +90,12 @@ class YomuPreferences(preferenceStore: PreferenceStore) {
     /** The reader's own Google AI Studio key, kept out of backups. Empty uses the free model. */
     val geminiKey: Preference<String> = preferenceStore.getString(Preference.privateKey("yomu_gemini_key"), "")
 
+    /** A version whose install was turned down or failed: it isn't offered again by itself. */
+    val updateRefused: Preference<Long> = preferenceStore.getLong("yomu_update_refused", 0)
+
+    /** This copy is signed with another key than the releases, so Android refuses every update. */
+    val updateForeign: Preference<Boolean> = preferenceStore.getBoolean("yomu_update_foreign", false)
+
     /** Android asked to confirm an update while Yomu was in the background. */
     val updateNeedsConfirm: Preference<Boolean> = preferenceStore.getBoolean("yomu_update_needs_confirm", false)
 

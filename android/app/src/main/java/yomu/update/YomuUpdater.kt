@@ -3,7 +3,9 @@ package yomu.update
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
@@ -34,6 +36,8 @@ import java.io.File
 
 data class AppRelease(val versionCode: Long, val apkUrl: String, val size: Long)
 
+data class ReadyUpdate(val versionCode: Long, val apk: File)
+
 sealed interface UpdateStatus {
     data object Idle : UpdateStatus
     data object Checking : UpdateStatus
@@ -42,6 +46,9 @@ sealed interface UpdateStatus {
     data class Ready(val versionCode: Long) : UpdateStatus
     data object Installing : UpdateStatus
     data object Failed : UpdateStatus
+
+    /** Signed with another key than the releases: only a fresh install from them updates it. */
+    data object NeedsReinstall : UpdateStatus
 }
 
 /**
@@ -81,7 +88,41 @@ class YomuUpdater(private val context: Context, private val network: NetworkHelp
     }
 
     /** The newer build, downloaded, or null when this one is the newest. */
-    suspend fun prepare(): File? = lock.withLock { newer()?.let { download(it) } }
+    suspend fun prepare(): ReadyUpdate? = lock.withLock {
+        newer()?.let { release -> ReadyUpdate(release.versionCode, download(release)) }
+    }
+
+    /**
+     * Whether Android will take [apk] as an update of this copy. A copy built elsewhere, such as by the
+     * repository's test builds, is signed with another key and every update would be refused.
+     */
+    fun isSignedLikeThisApp(apk: File): Boolean {
+        val packageManager = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        // When the archive can't be read, Android itself decides at install time.
+        val update = packageManager.getPackageArchiveInfo(apk.path, flags)?.let(::signers)?.takeIf { it.isNotEmpty() }
+            ?: return true
+        return update == signers(packageManager.getPackageInfo(context.packageName, flags))
+    }
+
+    fun needsReinstall() {
+        _status.value = UpdateStatus.NeedsReinstall
+    }
+
+    private fun signers(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures
+        }
+        return signatures.orEmpty().mapTo(HashSet()) { it.toCharsString() }
+    }
 
     fun failed() {
         _status.value = UpdateStatus.Failed
@@ -128,7 +169,8 @@ class YomuUpdater(private val context: Context, private val network: NetworkHelp
      * Since Android 12 an app may update itself without asking, once it installed the version being
      * replaced; the first time, or on older Android, the system shows its confirmation instead.
      */
-    fun install(apk: File) {
+    fun install(update: ReadyUpdate) {
+        val apk = update.apk
         _status.value = UpdateStatus.Installing
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -146,7 +188,8 @@ class YomuUpdater(private val context: Context, private val network: NetworkHelp
             val callback = PendingIntent.getBroadcast(
                 context,
                 sessionId,
-                Intent(context, UpdateInstallReceiver::class.java),
+                Intent(context, UpdateInstallReceiver::class.java)
+                    .putExtra(UpdateInstallReceiver.EXTRA_VERSION, update.versionCode),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
             )
             session.commit(callback.intentSender)
@@ -169,6 +212,7 @@ class YomuUpdater(private val context: Context, private val network: NetworkHelp
     companion object {
         private const val REPOSITORY = "JakeKing0001/yomu"
         private const val RELEASES = "https://api.github.com/repos/$REPOSITORY/releases?per_page=20"
+        const val RELEASES_PAGE = "https://github.com/$REPOSITORY/releases"
         private const val TAG_PREFIX = "android-v"
         private val HEADERS = Headers.headersOf("Accept", "application/vnd.github+json", "User-Agent", "Yomu")
 
